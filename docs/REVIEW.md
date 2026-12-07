@@ -213,10 +213,10 @@ Distinct diagnostic exit codes enable deterministic automation, alerting, and sc
    - Cross-platform filesystem tests covering `os.Root` traversal/symlink confinement, `-follow-symlinks` deduplication, unreadable directory `SkipDir` continuation, size-cap `maxBytes+1` rejection, and Unix FIFO non-blocking opens (build-tagged `_unix_test.go`).
    - Fuzz target `FuzzParsePEMCertificates` for PEM/DER parsing robustness.
    - `testing.B.Loop` benchmarks for directory walking and multi-cert PEM parsing.
-9. **Cross-Platform CI Pipeline (`.github/workflows/ci.yml`)**:
-   - Run on `ubuntu-latest` and `windows-latest`: `go vet ./...`, `go test -race ./...`, cross-compilation smoke check (`GOOS=linux` and `GOOS=windows`), `govulncheck`, and `golangci-lint` (including `gosec` rules), with all GitHub Actions pinned by commit SHA.
+9. **Cross-Platform CI Pipeline**:
+   - Run on `windows` and `Linux` (use `wsl` on Windows): `go vet ./...`, `go test -race ./...`, cross-compilation smoke check (`GOOS=linux` and `GOOS=windows`), `govulncheck`, and `golangci-lint` (including `gosec` rules).
 
-**Phase 3 Exit Gate:** All unit, integration, race, and fuzz smoke tests pass cleanly on both Windows and Linux CI runners.
+**Phase 3 Exit Gate:** All unit, integration, race, and fuzz smoke tests pass cleanly on both Windows and Linux.
 
 ---
 
@@ -225,7 +225,6 @@ Distinct diagnostic exit codes enable deterministic automation, alerting, and sc
 
 10. **Align Metadata & Docs (`build.json`, `SECURITY.md`, `README.md`, `.github/dependabot.yml`)**:
     - Update `build.json`: set `"entrypoint": "./cmd/checkcert"` and update `"description"` to reflect local certificate file/bundle & lightweight remote peer-certificate expiration/SAN/chain inspection (removing `"cipher suites"`).
-    - Reconcile contact email (`support@criticalsys.net` vs. `mis@criticalsys.net`) between `build.json` and `SECURITY.md`.
     - Update `README.md` with current flags, local + remote volume examples, `checkcert` vs. `tlstester` scope boundary, symlink/multi-cert PEM behavior, Go library usage snippet, and the granular exit-code table.
     - Update `.github/dependabot.yml` to monitor `github-actions` alongside `gomod`.
 

@@ -202,4 +202,14 @@ func TestRunEndToEnd(t *testing.T) {
 	if code != ExitError || !strings.Contains(stdout.String(), "Untrusted") {
 		t.Fatalf("remote untrusted without ca: code=%d stdout=%q", code, stdout.String())
 	}
+
+	// Cancelled context maps to ExitCancelled (130) across all platforms.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(cancelledCtx, []string{"-dir", dir}, &stdout, &stderr, "")
+	if code != ExitCancelled {
+		t.Fatalf("cancelled ctx: code=%d, want %d", code, ExitCancelled)
+	}
 }

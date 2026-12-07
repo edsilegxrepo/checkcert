@@ -6,6 +6,16 @@ Versions and dates are reconstructed from Git tags (`v0.2.1`), `version.txt` / `
 
 ---
 
+## [v0.2.4] - 2026-11-01
+
+### 2026-11-01 — Phase 3 (P2) Main Achievements
+
+- **CLI Subprocess Integration Suite**: Added compiled-binary integration tests (`cmd/checkcert/main_test.go`, `main_unix_test.go`) exercising all exit codes (`0`, `1`, `2`, `3`, `4`, `5`, `130` via real `SIGINT` on Unix and cancelled context cross-platform), `-h`/`-version`, `-ignore-empty`, `-strict`, and remote mock TLS checks.
+- **Linux / Unix Hardening Verification**: Added `safefs_unix_test.go` (`syscall.Mkfifo` non-blocking FIFO guard and `chmod 0000` `fs.SkipDir` continuation) plus `WalkDir` cancellation tests, verified on both Windows and Linux (WSL `AlmaLinuxOS-9`, zero skips under `-race`).
+- **Fuzzing & `testing.B.Loop` Benchmarks**: Added `FuzzParsePEMCertificates` (`cert_fuzz_test.go`) and `testing.B.Loop` benchmarks (`bench_test.go`, `safefs_bench_test.go`) covering single/bundle PEM parsing, certificate evaluation, and 100-file directory scans.
+
+---
+
 ## [v0.2.3] - 2026-11-01
 
 ### 2026-11-01 — Phase 2 (P1) Main Achievements

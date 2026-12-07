@@ -195,3 +195,18 @@ func TestWalkDirConfinementAndSymlinks(t *testing.T) {
 		}
 	})
 }
+
+func TestWalkDirCancellation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.pem"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := WalkDir(ctx, dir, ".pem", 1024, 2, false, func(Entry) {})
+	if err == nil {
+		t.Fatal("expected context cancellation error from WalkDir")
+	}
+}

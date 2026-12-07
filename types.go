@@ -3,6 +3,7 @@
 package checkcert
 
 import (
+	"crypto/x509"
 	"time"
 
 	"github.com/edsilegxrepo/checkcert/internal/safefs"
@@ -10,6 +11,14 @@ import (
 
 // MaxExpiringDays caps the renewal threshold to prevent int64 time.Duration overflow.
 const MaxExpiringDays = 36500
+
+// DefaultTimeout is the default dial and TLS handshake timeout for remote target checks.
+const DefaultTimeout = 10 * time.Second
+
+// DefaultWorkers returns the default bounded worker count derived from GOMAXPROCS.
+func DefaultWorkers() int {
+	return safefs.DefaultWorkers()
+}
 
 // Status represents the evaluated validity state of a certificate or target.
 type Status string
@@ -39,6 +48,16 @@ const (
 	FormatCSV    Format = "csv"
 )
 
+// SortBy defines deterministic report ordering strategies.
+type SortBy string
+
+const (
+	SortNone   SortBy = ""
+	SortName   SortBy = "name"
+	SortDays   SortBy = "days"
+	SortStatus SortBy = "status"
+)
+
 // Report contains the evaluation result for a single certificate or failed target.
 type Report struct {
 	Target       string    `json:"target"`
@@ -55,7 +74,7 @@ type Report struct {
 	Error        string    `json:"error,omitempty"`
 }
 
-// Options configures certificate discovery and evaluation.
+// Options configures certificate discovery, remote fetching, and evaluation.
 type Options struct {
 	// ExpiringDays flags certificates expiring within this many days (0..36500).
 	ExpiringDays int
@@ -63,8 +82,18 @@ type Options struct {
 	Ext string
 	// MaxFileSize caps bytes read per file (default 10 MiB).
 	MaxFileSize int64
+	// Workers bounds concurrent file/target inspection goroutines (default GOMAXPROCS-derived).
+	Workers int
 	// FollowSymlinks enables following intra-root symlinks during scans.
 	FollowSymlinks bool
+	// Timeout bounds dial and TLS handshake duration for remote target checks (default 10s).
+	Timeout time.Duration
+	// ServerName overrides TLS SNI and hostname verification for remote target checks.
+	ServerName string
+	// InsecureSkipVerify skips chain and hostname verification for remote targets while still reporting validity dates.
+	InsecureSkipVerify bool
+	// RootCAs provides custom trust anchors for remote chain verification (defaults to system roots when nil).
+	RootCAs *x509.CertPool
 	// Now supplies the evaluation clock; defaults to time.Now().UTC().
 	Now func() time.Time
 }
@@ -75,13 +104,16 @@ func DefaultOptions() Options {
 		ExpiringDays: 30,
 		Ext:          ".pem",
 		MaxFileSize:  safefs.DefaultMaxFileSize,
+		Workers:      safefs.DefaultWorkers(),
+		Timeout:      DefaultTimeout,
 	}
 }
 
-// FormatOptions configures report rendering.
+// FormatOptions configures report rendering and sorting.
 type FormatOptions struct {
 	Format     Format
 	ShowHeader bool
+	Sort       SortBy
 }
 
 // Summary aggregates report counts by status.
@@ -95,24 +127,30 @@ type Summary struct {
 	Invalid     int
 }
 
+// Add increments summary counters for a single Report.
+func (s *Summary) Add(r Report) {
+	s.Total++
+	switch r.Status {
+	case StatusValid:
+		s.Valid++
+	case StatusExpiring:
+		s.Expiring++
+	case StatusExpired:
+		s.Expired++
+	case StatusNotYetValid:
+		s.NotYetValid++
+	case StatusUntrusted:
+		s.Untrusted++
+	case StatusInvalid:
+		s.Invalid++
+	}
+}
+
 // Summarize computes status counts across reports.
 func Summarize(reports []Report) Summary {
-	s := Summary{Total: len(reports)}
+	var s Summary
 	for _, r := range reports {
-		switch r.Status {
-		case StatusValid:
-			s.Valid++
-		case StatusExpiring:
-			s.Expiring++
-		case StatusExpired:
-			s.Expired++
-		case StatusNotYetValid:
-			s.NotYetValid++
-		case StatusUntrusted:
-			s.Untrusted++
-		case StatusInvalid:
-			s.Invalid++
-		}
+		s.Add(r)
 	}
 	return s
 }

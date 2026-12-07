@@ -6,7 +6,18 @@ Versions and dates are reconstructed from Git tags (`v0.2.1`), `version.txt` / `
 
 ---
 
-## [v0.2.1] - 2026-11-01
+## [v0.2.3] - 2026-11-01
+
+### 2026-11-01 — Phase 2 (P1) Main Achievements
+
+- **Bounded Worker Pool & Streaming Pipeline**: Replaced sequential walk reads with a bounded `runtime.GOMAXPROCS(0)`-sized worker pool (`DefaultWorkers`, `-workers` flag) in `safefs.WalkDir` and single-collector serialization in `StreamDir` / `StreamTargets`.
+- **Lightweight Remote TLS Peer Inspection**: Added `-target` (repeatable, default `:443`, IPv4/IPv6-safe) and `-targets` file ingestion (`internal/remote`, `remote.go`) using bounded `DialContext` + `HandshakeContext` (`MinVersion: tls.VersionTLS12`), capturing expired/untrusted peer chains and verifying trust post-handshake (`-ca-file`, `-sni`, `-insecure`, `StatusUntrusted`).
+- **Deterministic Sorting & Structured Formats**: Added `SortReports` (`-sort name|days|status`), `FormatJSON` (`[]` on empty), `FormatCSV` (with formula-injection escaping), and `FormatNDJSON` with O(1)-memory streaming (`NewNDJSONStreamWriter`, `Summary.Add`) when `-sort` is unset.
+- **Unified Sanitization & Verification**: Extended ANSI/C0/C1/BiDi sanitization across JSON and NDJSON outputs alongside table/CSV, and added mock TLS server, formatter, and race-verified concurrency tests (`go test -race ./...`).
+
+---
+
+## [v0.2.2] - 2026-11-01
 
 ### 2026-11-01 — Phase 1 (P0) Main Achievements
 

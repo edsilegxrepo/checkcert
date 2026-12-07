@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -132,18 +133,19 @@ func TestWalkDirConfinementAndSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var count int
-	err := WalkDir(context.Background(), rootDir, ".pem", 1024, false, func(e Entry) {
+	var count atomic.Int64
+	err := WalkDir(context.Background(), rootDir, ".pem", 1024, 4, false, func(e Entry) {
 		if e.Err != nil {
-			t.Fatalf("unexpected entry error for %s: %v", e.Path, e.Err)
+			t.Errorf("unexpected entry error for %s: %v", e.Path, e.Err)
+			return
 		}
-		count++
+		count.Add(1)
 	})
 	if err != nil {
 		t.Fatalf("WalkDir failed: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 file, got %d", count)
+	if count.Load() != 1 {
+		t.Fatalf("expected 1 file, got %d", count.Load())
 	}
 
 	t.Run("symlinks", func(t *testing.T) {
@@ -160,35 +162,36 @@ func TestWalkDirConfinementAndSymlinks(t *testing.T) {
 		}
 
 		// followSymlinks=false skips both symlinks.
-		count = 0
-		if err := WalkDir(context.Background(), rootDir, ".pem", 1024, false, func(e Entry) {
+		count.Store(0)
+		if err := WalkDir(context.Background(), rootDir, ".pem", 1024, 4, false, func(e Entry) {
 			if e.Err != nil {
-				t.Fatalf("unexpected error: %v", e.Err)
+				t.Errorf("unexpected error: %v", e.Err)
+				return
 			}
-			count++
+			count.Add(1)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if count != 1 {
-			t.Fatalf("followSymlinks=false: expected 1 file, got %d", count)
+		if count.Load() != 1 {
+			t.Fatalf("followSymlinks=false: expected 1 file, got %d", count.Load())
 		}
 
 		// followSymlinks=true deduplicates intra-root target and rejects escapeLink via os.Root.
-		var validCount, errCount int
-		if err := WalkDir(context.Background(), rootDir, ".pem", 1024, true, func(e Entry) {
+		var validCount, errCount atomic.Int64
+		if err := WalkDir(context.Background(), rootDir, ".pem", 1024, 4, true, func(e Entry) {
 			if e.Err != nil {
-				errCount++
+				errCount.Add(1)
 				return
 			}
-			validCount++
+			validCount.Add(1)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if validCount != 1 {
-			t.Fatalf("followSymlinks=true: expected deduplicated validCount=1, got %d", validCount)
+		if validCount.Load() != 1 {
+			t.Fatalf("followSymlinks=true: expected deduplicated validCount=1, got %d", validCount.Load())
 		}
-		if errCount != 1 {
-			t.Fatalf("followSymlinks=true: expected escaped symlink errCount=1, got %d", errCount)
+		if errCount.Load() != 1 {
+			t.Fatalf("followSymlinks=true: expected escaped symlink errCount=1, got %d", errCount.Load())
 		}
 	})
 }

@@ -245,31 +245,49 @@ func StreamDir(ctx context.Context, dir string, opts Options, emit func(Report))
 
 	opts.Now = fixedClock(nowFn().UTC())
 
-	return safefs.WalkDir(ctx, dir, normExt, maxSize, opts.FollowSymlinks, func(entry safefs.Entry) {
+	workers := opts.Workers
+	if workers <= 0 {
+		workers = safefs.DefaultWorkers()
+	}
+
+	results := make(chan Report, workers*2)
+	collectorDone := make(chan struct{})
+	go func() {
+		defer close(collectorDone)
+		for r := range results {
+			emit(r)
+		}
+	}()
+
+	walkErr := safefs.WalkDir(ctx, dir, normExt, maxSize, workers, opts.FollowSymlinks, func(entry safefs.Entry) {
 		if entry.Err != nil {
-			emit(Report{
+			results <- Report{
 				Target: entry.Path,
 				Status: StatusInvalid,
 				Error:  formatPathError(entry.Path, entry.Err),
-			})
+			}
 			return
 		}
 		defer clear(entry.Data)
 
 		certs, parseErr := ParseCertificates(entry.Data, entry.Ext)
 		if parseErr != nil {
-			emit(Report{
+			results <- Report{
 				Target: entry.Path,
 				Status: StatusInvalid,
 				Error:  formatPathError(entry.Path, parseErr),
-			})
+			}
 			return
 		}
 
 		for _, r := range EvaluateCertificates(entry.Path, certs, opts) {
-			emit(r)
+			results <- r
 		}
 	})
+
+	close(results)
+	<-collectorDone
+	return walkErr
 }
 
 // CheckDir recursively checks all matching certificate files under dir and returns their reports.

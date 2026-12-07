@@ -10,9 +10,22 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
+
+// DefaultWorkers returns a bounded I/O+CPU worker count derived from container-aware GOMAXPROCS.
+func DefaultWorkers() int {
+	n := runtime.GOMAXPROCS(0) * 2
+	if n < 4 {
+		return 4
+	}
+	if n > 32 {
+		return 32
+	}
+	return n
+}
 
 // DefaultMaxFileSize is the default upper bound (10 MiB) on individual certificate files.
 const DefaultMaxFileSize int64 = 10 * 1024 * 1024
@@ -147,19 +160,35 @@ func ReadRegularFile(path string, maxBytes int64, followSymlinks bool) ([]byte, 
 	return ReadFileLimited(f, maxBytes)
 }
 
-// WalkDir traverses dir confined inside an os.Root, invoking visit for each matching certificate
-// candidate or directory-access error. Unreadable subdirectories are recorded and skipped.
+type walkJob struct {
+	rel         string
+	displayPath string
+	ext         string
+	isSymlink   bool
+}
+
+// WalkDir traverses dir confined inside an os.Root using a bounded worker pool and invokes visit
+// for each matching certificate candidate or directory-access error. Unreadable subdirectories are
+// recorded and skipped. Callers must expect visit to be invoked concurrently by worker goroutines.
 func WalkDir(
 	ctx context.Context,
 	dir string,
 	normalizedExt string,
 	maxBytes int64,
+	workers int,
 	followSymlinks bool,
 	visit func(Entry),
 ) error {
+	if visit == nil {
+		return errors.New("visit callback cannot be nil")
+	}
+
 	cleanDir := filepath.Clean(strings.TrimSpace(dir))
 	if cleanDir == "" {
 		return errors.New("directory path cannot be empty")
+	}
+	if workers <= 0 {
+		workers = DefaultWorkers()
 	}
 
 	root, err := os.OpenRoot(cleanDir)
@@ -168,12 +197,34 @@ func WalkDir(
 	}
 	defer root.Close()
 
-	var seen map[fileID]struct{}
+	var (
+		seenMu sync.Mutex
+		seen   map[fileID]struct{}
+	)
 	if followSymlinks {
 		seen = make(map[fileID]struct{})
 	}
 
-	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	jobs := make(chan walkJob, workers*2)
+	var wg sync.WaitGroup
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				entry, ok := readWalkJob(root, job, maxBytes, followSymlinks, &seenMu, seen)
+				if ok {
+					visit(entry)
+				}
+			}
+		}()
+	}
+
+	walkErr := fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -183,10 +234,10 @@ func WalkDir(
 			displayPath = filepath.Join(cleanDir, filepath.FromSlash(rel))
 		}
 
-		if walkErr != nil {
+		if err != nil {
 			visit(Entry{
 				Path: displayPath,
-				Err:  fmt.Errorf("inaccessible path: %w", walkErr),
+				Err:  fmt.Errorf("inaccessible path: %w", err),
 			})
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
@@ -216,60 +267,84 @@ func WalkDir(
 			return nil
 		}
 
-		if !followSymlinks {
-			linfo, lerr := root.Lstat(rel)
-			if lerr != nil {
-				visit(Entry{Path: displayPath, Ext: filepath.Ext(d.Name()), Err: lerr})
-				return nil
-			}
-			if !linfo.Mode().IsRegular() {
-				visit(Entry{
-					Path: displayPath,
-					Ext:  filepath.Ext(d.Name()),
-					Err:  fmt.Errorf("not a regular file (mode %s)", linfo.Mode().Type()),
-				})
-				return nil
-			}
-		} else if isSymlink {
-			sinfo, serr := root.Stat(rel)
-			if serr != nil {
-				visit(Entry{Path: displayPath, Ext: filepath.Ext(d.Name()), Err: serr})
-				return nil
-			}
-			if !sinfo.Mode().IsRegular() {
-				visit(Entry{
-					Path: displayPath,
-					Ext:  filepath.Ext(d.Name()),
-					Err:  fmt.Errorf("not a regular file (mode %s)", sinfo.Mode().Type()),
-				})
-				return nil
-			}
+		job := walkJob{
+			rel:         rel,
+			displayPath: displayPath,
+			ext:         filepath.Ext(d.Name()),
+			isSymlink:   isSymlink,
 		}
-
-		f, openErr := openRootNonBlocking(root, rel)
-		if openErr != nil {
-			visit(Entry{Path: displayPath, Ext: filepath.Ext(d.Name()), Err: openErr})
+		select {
+		case jobs <- job:
 			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		defer f.Close()
+	})
 
-		if followSymlinks {
-			id, idErr := getFileID(f)
-			if idErr == nil {
-				if _, exists := seen[id]; exists {
-					return nil
-				}
+	close(jobs)
+	wg.Wait()
+	return walkErr
+}
+
+func readWalkJob(
+	root *os.Root,
+	job walkJob,
+	maxBytes int64,
+	followSymlinks bool,
+	seenMu *sync.Mutex,
+	seen map[fileID]struct{},
+) (Entry, bool) {
+	if !followSymlinks {
+		linfo, lerr := root.Lstat(job.rel)
+		if lerr != nil {
+			return Entry{Path: job.displayPath, Ext: job.ext, Err: lerr}, true
+		}
+		if !linfo.Mode().IsRegular() {
+			return Entry{
+				Path: job.displayPath,
+				Ext:  job.ext,
+				Err:  fmt.Errorf("not a regular file (mode %s)", linfo.Mode().Type()),
+			}, true
+		}
+	} else if job.isSymlink {
+		sinfo, serr := root.Stat(job.rel)
+		if serr != nil {
+			return Entry{Path: job.displayPath, Ext: job.ext, Err: serr}, true
+		}
+		if !sinfo.Mode().IsRegular() {
+			return Entry{
+				Path: job.displayPath,
+				Ext:  job.ext,
+				Err:  fmt.Errorf("not a regular file (mode %s)", sinfo.Mode().Type()),
+			}, true
+		}
+	}
+
+	f, openErr := openRootNonBlocking(root, job.rel)
+	if openErr != nil {
+		return Entry{Path: job.displayPath, Ext: job.ext, Err: openErr}, true
+	}
+	defer f.Close()
+
+	if followSymlinks {
+		if id, idErr := getFileID(f); idErr == nil {
+			seenMu.Lock()
+			_, exists := seen[id]
+			if !exists {
 				seen[id] = struct{}{}
 			}
+			seenMu.Unlock()
+			if exists {
+				return Entry{}, false
+			}
 		}
+	}
 
-		data, readErr := ReadFileLimited(f, maxBytes)
-		visit(Entry{
-			Path: displayPath,
-			Ext:  filepath.Ext(d.Name()),
-			Data: data,
-			Err:  readErr,
-		})
-		return nil
-	})
+	data, readErr := ReadFileLimited(f, maxBytes)
+	return Entry{
+		Path: job.displayPath,
+		Ext:  job.ext,
+		Data: data,
+		Err:  readErr,
+	}, true
 }

@@ -2,6 +2,7 @@
 package report
 
 import (
+	"encoding/csv"
 	"fmt"
 	"io"
 	"strconv"
@@ -166,4 +167,40 @@ func WriteTable(w io.Writer, rows []Row, showHeader bool) error {
 	}
 
 	return tw.Flush()
+}
+
+// WriteCSV writes sanitized rows in RFC 4180 CSV format with formula-injection protection.
+func WriteCSV(w io.Writer, rows []Row, showHeader bool) error {
+	cw := csv.NewWriter(w)
+
+	if showHeader {
+		if err := cw.Write([]string{"Target", "CommonName", "Issuer", "Status", "Expiration", "Days", "Error"}); err != nil {
+			return err
+		}
+	}
+
+	for _, r := range rows {
+		exp := "-"
+		days := "-"
+		if r.HasDates {
+			exp = r.Expiration
+			days = strconv.Itoa(r.DaysToExpire)
+		}
+
+		record := []string{
+			SanitizeCSVField(r.Target),
+			SanitizeCSVField(r.CommonName),
+			SanitizeCSVField(r.Issuer),
+			SanitizeCSVField(r.Status),
+			SanitizeDisplay(exp),
+			days,
+			SanitizeCSVField(r.Error),
+		}
+		if err := cw.Write(record); err != nil {
+			return err
+		}
+	}
+
+	cw.Flush()
+	return cw.Error()
 }

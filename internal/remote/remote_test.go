@@ -1,3 +1,16 @@
+// remote_test.go verifies remote target normalization, targets-file parsing, and TLS peer fetching.
+//
+// OBJECTIVES:
+// Validate IPv4/IPv6/hostname parsing, comment/whitespace skipping in targets files, loopback
+// TLS handshake certificate extraction, and VerifyLeafChain trust outcomes.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - TestParseTarget / TestParseTargetsList: Syntax normalization and malformed input rejection.
+//   - TestFetchPeerCertificatesAndVerify: Live httptest TLS handshakes + post-handshake verification.
+//
+// TEST STRATEGY:
+// Pairs table-driven parser tests (IPv6 brackets, explicit ports, scheme rejection, empty inputs)
+// with real loopback TLS handshakes and synthetic failure paths (invalid timeout, closed port).
 package remote
 
 import (
@@ -10,6 +23,9 @@ import (
 	"time"
 )
 
+// --- 1. Target & Targets-List Parser Tests ---
+
+// TestParseTarget verifies host, host:port, bare IPv6, and bracketed IPv6 parsing plus rejections.
 func TestParseTarget(t *testing.T) {
 	tests := []struct {
 		in       string
@@ -50,6 +66,7 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+// TestParseTargetsList verifies comment stripping, blank-line ignoring, and CRLF tolerance.
 func TestParseTargetsList(t *testing.T) {
 	raw := []byte("\n# comment line\r\n  a.example.com \r\n\t\nb.example.com:8443\n")
 	got, err := ParseTargetsList(raw)
@@ -61,6 +78,10 @@ func TestParseTargetsList(t *testing.T) {
 	}
 }
 
+// --- 2. TLS Handshake & Chain Verification Tests ---
+
+// TestFetchPeerCertificatesAndVerify verifies peer cert retrieval, custom-CA vs empty-pool
+// verification, invalid timeouts, unreachable endpoints, nil chains, and oversized target lines.
 func TestFetchPeerCertificatesAndVerify(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
@@ -89,5 +110,19 @@ func TestFetchPeerCertificatesAndVerify(t *testing.T) {
 	emptyPool := x509.NewCertPool()
 	if err := VerifyLeafChain(certs, host, emptyPool, time.Now().UTC()); err == nil {
 		t.Fatal("expected untrusted error with empty root pool")
+	}
+
+	// Edge cases: invalid timeout, unreachable port, nil/empty cert chain, oversized target line.
+	if _, err := FetchPeerCertificates(context.Background(), addr, host, "", 0); err == nil {
+		t.Fatal("expected error for zero timeout")
+	}
+	if _, err := FetchPeerCertificates(context.Background(), "127.0.0.1:1", "127.0.0.1", "", 200*time.Millisecond); err == nil {
+		t.Fatal("expected connection error on unused port")
+	}
+	if err := VerifyLeafChain(nil, host, pool, time.Now().UTC()); err == nil {
+		t.Fatal("expected error for nil certs")
+	}
+	if _, err := ParseTargetsList([]byte(strings.Repeat("a", 70*1024))); err == nil {
+		t.Fatal("expected scanner token too long error")
 	}
 }

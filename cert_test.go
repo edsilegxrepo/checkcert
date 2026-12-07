@@ -1,3 +1,18 @@
+// cert_test.go verifies local certificate parsing, deterministic clock evaluation,
+// filesystem scanning, SAN formatting fallbacks, and report summarization.
+//
+// OBJECTIVES:
+// Exercise PEM/DER decoding, clock boundary conditions, and error branches across checkcert
+// without modifying production clock or I/O behavior during tests.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - mustGenerateCert: Synthesizes temporary ECDSA X.509 certificates and keys in memory.
+//   - TestParseCertificates -> TestEvaluateCertificatesClockAndBoundaries -> TestCheckFileAndCheckDir:
+//     Covers parsing, threshold boundary math, and directory scanning.
+//
+// TEST STRATEGY:
+// Uses deterministic timestamps via Options.Now, ephemeral in-memory ECDSA certificates, and
+// isolated t.TempDir() fixtures covering valid, expiring, expired, corrupt, and empty inputs.
 package checkcert
 
 import (
@@ -19,6 +34,10 @@ import (
 	"time"
 )
 
+// --- 1. Test Certificate Fixture Builder ---
+
+// mustGenerateCert mints a temporary self-signed ECDSA leaf certificate in memory and returns
+// its CERTIFICATE PEM block, combined PRIVATE KEY + CERTIFICATE PEM bundle, and parsed x509 struct.
 func mustGenerateCert(t *testing.T, cn string, notBefore, notAfter time.Time, dns []string, ips []net.IP, uris []*url.URL, emails []string) ([]byte, []byte, *x509.Certificate) {
 	t.Helper()
 
@@ -67,6 +86,10 @@ func mustGenerateCert(t *testing.T, cn string, notBefore, notAfter time.Time, dn
 	return der, append(keyPEM, pemBytes...), cert
 }
 
+// --- 2. Certificate Parsing & Clock Boundary Tests ---
+
+// TestParseCertificates verifies PEM bundles, multi-cert chains, DER fallback, corrupt PEM
+// error reporting (without misleading DER fallback errors), key-only files, and truncated PEM blocks.
 func TestParseCertificates(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	der1, keyAndCert1, _ := mustGenerateCert(t, "leaf.example.com", now.Add(-24*time.Hour), now.Add(60*24*time.Hour), nil, nil, nil, nil)
@@ -122,6 +145,8 @@ func TestParseCertificates(t *testing.T) {
 	}
 }
 
+// TestEvaluateCertificatesClockAndBoundaries verifies StatusValid, StatusExpiring,
+// StatusExpired, and StatusNotYetValid at exact Days threshold boundaries using Options.Now.
 func TestEvaluateCertificatesClockAndBoundaries(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	fixed := func() time.Time { return now }
@@ -165,6 +190,10 @@ func TestEvaluateCertificatesClockAndBoundaries(t *testing.T) {
 	}
 }
 
+// --- 3. Local File/Directory Scanning & Report Tests ---
+
+// TestCheckFileAndCheckDir verifies single-file checks, filtered recursive directory scans,
+// and overflowing Days threshold rejection.
 func TestCheckFileAndCheckDir(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	_, pemBytes, _ := mustGenerateCert(t, "app.example.com", now.Add(-24*time.Hour), now.Add(45*24*time.Hour), nil, nil, nil, nil)
@@ -203,6 +232,7 @@ func TestCheckFileAndCheckDir(t *testing.T) {
 	}
 }
 
+// TestWriteReportAndSummarize verifies Summarize status tallies and JSON report rendering.
 func TestWriteReportAndSummarize(t *testing.T) {
 	reports := []Report{
 		{Target: "bundle.pem", BundleIndex: 1, BundleTotal: 2, CommonName: "leaf", Issuer: "ca", Status: StatusValid, Expiration: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), DaysToExpire: 365, HasDates: true},
@@ -229,5 +259,79 @@ func TestWriteReportAndSummarize(t *testing.T) {
 	}
 	if err := WriteReport(&buf, reports, FormatOptions{Format: Format("xml")}); err == nil {
 		t.Fatal("expected error for unsupported format")
+	}
+}
+
+// TestEdgePathsAndSANFallbacks verifies worker sizing bounds, SAN fallback precedence
+// (URI/Email/Subject), and CheckFile/StreamDir error handling branches.
+func TestEdgePathsAndSANFallbacks(t *testing.T) {
+	if got := DefaultWorkers(); got < 4 || got > 32 {
+		t.Fatalf("DefaultWorkers() = %d, expected [4,32]", got)
+	}
+
+	// Empty and nil certificates in EvaluateCertificates.
+	if r := EvaluateCertificates("empty.pem", nil, DefaultOptions()); len(r) != 1 || r[0].Status != StatusInvalid {
+		t.Fatalf("expected StatusInvalid for empty certs, got %+v", r)
+	}
+	if r := EvaluateCertificates("nil.pem", []*x509.Certificate{nil}, DefaultOptions()); len(r) != 1 || r[0].Status != StatusInvalid {
+		t.Fatalf("expected StatusInvalid for nil cert element, got %+v", r)
+	}
+	if r := EvaluateCertificates("bad-opts.pem", []*x509.Certificate{{}}, Options{ExpiringDays: -1}); len(r) != 1 || r[0].Status != StatusInvalid {
+		t.Fatalf("expected StatusInvalid for negative days, got %+v", r)
+	}
+
+	// URI, Email SANs and empty CN/SAN Subject.String() fallback.
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	u, err := url.Parse("spiffe://cluster.local/ns/default/sa/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, uriAndEmailCert := mustGenerateCert(t, "", now.Add(-time.Hour), now.Add(60*24*time.Hour), nil, nil, []*url.URL{u}, []string{"sec@example.com"})
+	_, _, orgOnlyCert := mustGenerateCert(t, "", now.Add(-time.Hour), now.Add(60*24*time.Hour), nil, nil, nil, nil)
+
+	eval := EvaluateCertificates("san.pem", []*x509.Certificate{uriAndEmailCert, orgOnlyCert}, Options{
+		ExpiringDays: 30,
+		Now:          func() time.Time { return now },
+	})
+	if eval[0].CommonName != u.String() || len(eval[0].SANs) != 2 {
+		t.Fatalf("expected URI/Email SAN extraction, got CN=%q SANs=%v", eval[0].CommonName, eval[0].SANs)
+	}
+	if eval[1].CommonName == "" || eval[1].Issuer == "" {
+		t.Fatalf("expected Subject.String() / Issuer.String() fallback, got CN=%q Issuer=%q", eval[1].CommonName, eval[1].Issuer)
+	}
+
+	// CheckFile error branches (cancelled context, invalid options, missing file, corrupt PEM).
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := CheckFile(ctx, "a.pem", DefaultOptions()); len(r) != 1 || r[0].Status != StatusInvalid {
+		t.Fatalf("expected StatusInvalid on cancelled ctx, got %+v", r)
+	}
+	if r := CheckFile(context.Background(), "a.pem", Options{ExpiringDays: -1}); len(r) != 1 || r[0].Status != StatusInvalid {
+		t.Fatalf("expected StatusInvalid on negative days, got %+v", r)
+	}
+	missingPath := filepath.Join(t.TempDir(), "missing.pem")
+	if r := CheckFile(context.Background(), missingPath, DefaultOptions()); len(r) != 1 || r[0].Status != StatusInvalid || strings.Contains(r[0].Error, missingPath) {
+		t.Fatalf("expected deduplicated path error, got %+v", r)
+	}
+
+	dir := t.TempDir()
+	badFile := filepath.Join(dir, "bad.pem")
+	if err := os.WriteFile(badFile, []byte("not-pem"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := CheckFile(context.Background(), badFile, DefaultOptions()); len(r) != 1 || r[0].Status != StatusInvalid {
+		t.Fatalf("expected StatusInvalid for corrupt PEM file, got %+v", r)
+	}
+
+	// StreamDir error paths: nil emit, whitespace Ext, corrupt PEM inside directory.
+	if err := StreamDir(context.Background(), dir, DefaultOptions(), nil); err == nil {
+		t.Fatal("expected error for nil emit")
+	}
+	if err := StreamDir(context.Background(), dir, Options{Ext: "   "}, func(Report) {}); err == nil {
+		t.Fatal("expected error for whitespace-only Ext")
+	}
+	reports, err := CheckDir(context.Background(), dir, DefaultOptions())
+	if err != nil || len(reports) != 1 || reports[0].Status != StatusInvalid {
+		t.Fatalf("expected 1 StatusInvalid from CheckDir on corrupt file, got reports=%+v err=%v", reports, err)
 	}
 }

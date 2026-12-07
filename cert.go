@@ -1,3 +1,14 @@
+// cert.go implements local PEM/DER certificate parsing, atomic UTC expiration math,
+// SAN identity fallbacks, and bounded concurrent local file/directory auditing.
+//
+// OBJECTIVES:
+// Safely extract and evaluate every certificate in single files, combined key+cert PEMs,
+// multi-certificate bundles, and directory trees while zeroing sensitive temporary buffers.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - ParseCertificates: Loops pem.Decode over rest (skipping private keys) with safe DER fallback.
+//   - EvaluateCertificates: Computes NotBefore/NotAfter statuses using a single UTC timestamp.
+//   - CheckFile / StreamDir / CheckDir: Bridges safefs bounded I/O to a serialized emit collector.
 package checkcert
 
 import (
@@ -16,6 +27,9 @@ import (
 	"github.com/edsilegxrepo/checkcert/internal/safefs"
 )
 
+// --- 1. Option Validation & PEM/DER Parsing ---
+
+// validateCommon checks expiration threshold and size bounds, returning resolved size and clock.
 func (o Options) validateCommon() (int64, func() time.Time, error) {
 	if o.ExpiringDays < 0 || o.ExpiringDays > MaxExpiringDays {
 		return 0, nil, fmt.Errorf("days threshold must be between 0 and %d, got %d", MaxExpiringDays, o.ExpiringDays)
@@ -51,6 +65,8 @@ func ParseCertificates(data []byte, ext string) ([]*x509.Certificate, error) {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
+			// Guard against truncated certificate blocks hidden after earlier valid certs;
+			// benign trailing comments outside PEM blocks remain tolerated.
 			if bytes.Contains(rest, []byte("-----BEGIN CERTIFICATE-----")) {
 				return nil, fmt.Errorf("malformed or truncated certificate block #%d", len(certs)+1)
 			}
@@ -86,6 +102,7 @@ func ParseCertificates(data []byte, ext string) ([]*x509.Certificate, error) {
 	return nil, errors.New("not a valid PEM certificate")
 }
 
+// isDERExtension restricts raw DER fallback to standard binary certificate extensions.
 func isDERExtension(ext string) bool {
 	switch strings.ToLower(strings.TrimSpace(ext)) {
 	case ".der", ".cer", ".crt":
@@ -94,6 +111,8 @@ func isDERExtension(ext string) bool {
 		return false
 	}
 }
+
+// --- 2. Certificate Evaluation & Identity Extraction ---
 
 // EvaluateCertificates evaluates expiration and validity metadata for one or more parsed certificates
 // associated with target using a single atomic timestamp.
@@ -132,6 +151,7 @@ func EvaluateCertificates(target string, certs []*x509.Certificate, opts Options
 			continue
 		}
 
+		// Capture atomic UTC bounds and floor remaining whole days to avoid premature truncation.
 		notBefore := cert.NotBefore.UTC()
 		notAfter := cert.NotAfter.UTC()
 		daysToExpire := int(math.Floor(notAfter.Sub(now).Hours() / 24))
@@ -146,6 +166,7 @@ func EvaluateCertificates(target string, certs []*x509.Certificate, opts Options
 			status = StatusExpiring
 		}
 
+		// Resolve display identity: Subject.CommonName -> first SAN -> Subject DN string.
 		sans := collectSANs(cert)
 		cn := cert.Subject.CommonName
 		if cn == "" {
@@ -179,6 +200,7 @@ func EvaluateCertificates(target string, certs []*x509.Certificate, opts Options
 	return reports
 }
 
+// collectSANs flattens DNS, IP, URI, and Email SAN entries in deterministic order.
 func collectSANs(cert *x509.Certificate) []string {
 	total := len(cert.DNSNames) + len(cert.IPAddresses) + len(cert.URIs) + len(cert.EmailAddresses)
 	if total == 0 {
@@ -195,6 +217,8 @@ func collectSANs(cert *x509.Certificate) []string {
 	sans = append(sans, cert.EmailAddresses...)
 	return sans
 }
+
+// --- 3. Local File & Directory Runners ---
 
 // CheckFile reads and evaluates a single certificate file safely.
 func CheckFile(ctx context.Context, path string, opts Options) []Report {
@@ -250,6 +274,8 @@ func StreamDir(ctx context.Context, dir string, opts Options, emit func(Report))
 		workers = safefs.DefaultWorkers()
 	}
 
+	// Fan in reports from concurrent workers to a single collector goroutine so callers' emit
+	// callbacks execute sequentially with zero external synchronization.
 	results := make(chan Report, workers*2)
 	collectorDone := make(chan struct{})
 	go func() {
@@ -299,10 +325,12 @@ func CheckDir(ctx context.Context, dir string, opts Options) ([]Report, error) {
 	return reports, err
 }
 
+// fixedClock freezes the evaluation timestamp across a single scan batch.
 func fixedClock(t time.Time) func() time.Time {
 	return func() time.Time { return t }
 }
 
+// formatPathError strips duplicate file/target paths already displayed in Report.Target.
 func formatPathError(target string, err error) string {
 	msg := err.Error()
 	var pathErr *os.PathError

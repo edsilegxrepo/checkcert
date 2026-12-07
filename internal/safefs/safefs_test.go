@@ -1,3 +1,19 @@
+// safefs_test.go verifies extension normalization, bounded file reads, symlink confinement,
+// cross-symlink deduplication, and context cancellation in package safefs.
+//
+// OBJECTIVES:
+// Ensure directory walks cannot escape os.Root via symlinks, reject directories/oversized files,
+// deduplicate intra-root symlinks cleanly, and abort promptly when cancelled.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - TestNormalizeExt / TestHasMatchingExt: Filter normalization rules.
+//   - TestReadRegularFileBoundsAndSymlinks: Exact-limit vs over-limit reads, missing files, symlinks.
+//   - TestWalkDirConfinementAndSymlinks / TestWalkDirCancellation / TestDefaultWorkersAndEdgeErrors:
+//     Traversal confinement and negative boundary checks.
+//
+// TEST STRATEGY:
+// Builds disposable directory trees inside t.TempDir() (plus a sibling outsideDir) to verify
+// both positive matching and negative security guards across Windows and Unix.
 package safefs
 
 import (
@@ -10,6 +26,9 @@ import (
 	"testing"
 )
 
+// --- 1. Extension Filter Tests ---
+
+// TestNormalizeExt verifies leading dots, whitespace trimming, and empty/invalid filter errors.
 func TestNormalizeExt(t *testing.T) {
 	tests := []struct {
 		in      string
@@ -45,6 +64,7 @@ func TestNormalizeExt(t *testing.T) {
 	}
 }
 
+// TestHasMatchingExt verifies case-insensitive matching and empty-filter behavior.
 func TestHasMatchingExt(t *testing.T) {
 	if !HasMatchingExt("CERT.PEM", ".pem") {
 		t.Fatal("expected case-insensitive match for CERT.PEM")
@@ -57,6 +77,10 @@ func TestHasMatchingExt(t *testing.T) {
 	}
 }
 
+// --- 2. Bounded Regular-File & Confinement Tests ---
+
+// TestReadRegularFileBoundsAndSymlinks tests exact-limit vs maxBytes+1 rejection, directory
+// rejection, missing files, and followSymlinks=false vs followSymlinks=true.
 func TestReadRegularFileBoundsAndSymlinks(t *testing.T) {
 	dir := t.TempDir()
 	exactPath := filepath.Join(dir, "exact.pem")
@@ -108,6 +132,8 @@ func TestReadRegularFileBoundsAndSymlinks(t *testing.T) {
 	})
 }
 
+// TestWalkDirConfinementAndSymlinks verifies extension filtering, intra-root symlink deduplication,
+// and os.Root rejection of symlinks escaping outside the scanned root directory.
 func TestWalkDirConfinementAndSymlinks(t *testing.T) {
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "secret.pem")
@@ -196,6 +222,7 @@ func TestWalkDirConfinementAndSymlinks(t *testing.T) {
 	})
 }
 
+// TestWalkDirCancellation verifies WalkDir returns context.Canceled promptly when aborted.
 func TestWalkDirCancellation(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.pem"), []byte("a"), 0o600); err != nil {
@@ -208,5 +235,41 @@ func TestWalkDirCancellation(t *testing.T) {
 	err := WalkDir(ctx, dir, ".pem", 1024, 2, false, func(Entry) {})
 	if err == nil {
 		t.Fatal("expected context cancellation error from WalkDir")
+	}
+}
+
+// TestDefaultWorkersAndEdgeErrors tests worker clamping and invalid ReadFileLimited/WalkDir args.
+func TestDefaultWorkersAndEdgeErrors(t *testing.T) {
+	w := DefaultWorkers()
+	if w < 4 || w > 32 {
+		t.Fatalf("DefaultWorkers() = %d, expected in [4, 32]", w)
+	}
+	if HasMatchingExt("a.pem", "") {
+		t.Fatal("expected empty ext to return false")
+	}
+	if _, err := ReadRegularFile("", 1024, false); err == nil {
+		t.Fatal("expected error for empty path")
+	}
+	if _, err := ReadRegularFile(".", 1024, false); err == nil {
+		t.Fatal("expected error for '.' path")
+	}
+
+	f, err := os.CreateTemp(t.TempDir(), "x-*.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := ReadFileLimited(f, 0); err == nil {
+		t.Fatal("expected error for maxBytes <= 0")
+	}
+
+	if err := WalkDir(context.Background(), t.TempDir(), ".pem", 1024, 0, false, nil); err == nil {
+		t.Fatal("expected error for nil visit callback")
+	}
+	if err := WalkDir(context.Background(), "", ".pem", 1024, 0, false, func(Entry) {}); err == nil {
+		t.Fatal("expected error for empty dir")
+	}
+	if err := WalkDir(context.Background(), filepath.Join(t.TempDir(), "missing"), ".pem", 1024, 0, false, func(Entry) {}); err == nil {
+		t.Fatal("expected error for non-existent dir")
 	}
 }

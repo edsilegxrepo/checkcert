@@ -1,3 +1,13 @@
+// safefs_bench_test.go benchmarks concurrent directory traversal and bounded file reads in safefs.
+//
+// OBJECTIVES:
+// Track throughput and allocation overhead of os.Root confinement plus pooled bounded readers.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - BenchmarkWalkDir100: Walks 100 synthetic 1 KiB .pem files under a fixed b.TempDir().
+//
+// TEST STRATEGY:
+// Pre-populates 100 files before b.ResetTimer() and asserts read-entry count per iteration.
 package safefs
 
 import (
@@ -9,6 +19,9 @@ import (
 	"testing"
 )
 
+// --- 1. Traversal Benchmark ---
+
+// BenchmarkWalkDir100 measures WalkDir throughput across 100 regular .pem files.
 func BenchmarkWalkDir100(b *testing.B) {
 	dir := b.TempDir()
 	payload := []byte("-----BEGIN CERTIFICATE-----\nbenchmark\n-----END CERTIFICATE-----\n")

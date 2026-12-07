@@ -1,5 +1,14 @@
 // Package cli handles command-line flag parsing, validation, version resolution,
 // and diagnostic exit-code calculation for the checkcert binary.
+//
+// OBJECTIVES:
+// Decouple CLI parsing, exit-code precedence, and stdio formatting from package checkcert
+// so both CLI subprocesses and library callers share one audited execution core.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - ParseArgs / ValidateConfig: FlagSet parsing -> mutual-exclusion & bounds checks -> Config.
+//   - ResolveSummaryExitCode: Maps Summary counters to granular diagnostic codes (0,1,2,3,4,5,130).
+//   - Run / runStreamingNDJSON: Executes local/remote scans and streams or buffers formatted output.
 package cli
 
 import (
@@ -16,17 +25,27 @@ import (
 	"github.com/edsilegxrepo/checkcert/internal/safefs"
 )
 
+// --- 1. Exit Codes & Flag Types ---
+
 // Granular diagnostic exit codes.
 const (
-	ExitOK         = 0
+	// ExitOK indicates all scanned certificates are valid and above the renewal threshold.
+	ExitOK = 0
+	// ExitUsageError indicates malformed flags, missing targets, or invalid option bounds.
 	ExitUsageError = 1
-	ExitExpiring   = 2
-	ExitExpired    = 3
-	ExitError      = 4
-	ExitNoCerts    = 5
-	ExitCancelled  = 130
+	// ExitExpiring indicates at least one valid certificate expires within -days.
+	ExitExpiring = 2
+	// ExitExpired indicates at least one certificate is past NotAfter or before NotBefore.
+	ExitExpired = 3
+	// ExitError indicates file/network/parse failures, untrusted chains, or inaccessible dirs.
+	ExitError = 4
+	// ExitNoCerts indicates a scan completed cleanly but matched zero targets.
+	ExitNoCerts = 5
+	// ExitCancelled indicates interruption by SIGINT/SIGTERM or context cancellation.
+	ExitCancelled = 130
 )
 
+// stringSliceFlag accumulates repeatable string CLI flags (such as -target).
 type stringSliceFlag []string
 
 func (s *stringSliceFlag) String() string {
@@ -41,6 +60,8 @@ func (s *stringSliceFlag) Set(v string) error {
 	*s = append(*s, trimmed)
 	return nil
 }
+
+// --- 2. Configuration Parsing & Validation ---
 
 // Config holds parsed and validated CLI options.
 type Config struct {
@@ -102,13 +123,13 @@ func ParseArgs(args []string, stderr io.Writer) (cfg Config, exitCode int, handl
 	cfg.Targets = []string(targets)
 
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "Error: unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
+		_, _ = fmt.Fprintf(stderr, "Error: unexpected positional arguments: %s\n", strings.Join(fs.Args(), " "))
 		fs.Usage()
 		return cfg, ExitUsageError, true
 	}
 
 	if err := ValidateConfig(&cfg); err != nil {
-		fmt.Fprintln(stderr, "Error:", err)
+		_, _ = fmt.Fprintln(stderr, "Error:", err)
 		fs.Usage()
 		return cfg, ExitUsageError, true
 	}
@@ -188,6 +209,8 @@ func ValidateConfig(cfg *Config) error {
 }
 
 // ResolveVersion returns ldflagsVersion if set, otherwise falls back to Go build info or "dev".
+//
+// --- 3. Version & Exit-Code Resolution ---
 func ResolveVersion(ldflagsVersion string) string {
 	if v := strings.TrimSpace(ldflagsVersion); v != "" {
 		return v
@@ -228,11 +251,13 @@ func ResolveSummaryExitCode(sum checkcert.Summary, hadFatalErr, strict, ignoreEm
 }
 
 // ResolveExitCode maps evaluation results and run state to a distinct diagnostic exit code.
-func ResolveExitCode(reports []checkcert.Report, hadFatalErr bool, strict, ignoreEmpty bool) int {
+func ResolveExitCode(reports []checkcert.Report, hadFatalErr, strict, ignoreEmpty bool) int {
 	return ResolveSummaryExitCode(checkcert.Summarize(reports), hadFatalErr, strict, ignoreEmpty)
 }
 
 // Run executes the CLI workflow against stdout and stderr, returning the final exit code.
+//
+// --- 4. Command Orchestration & Streaming ---
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer, ldflagsVersion string) int {
 	cfg, code, handled := ParseArgs(args, stderr)
 	if handled {
@@ -240,7 +265,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, ldflagsVe
 	}
 
 	if cfg.ShowVersion {
-		fmt.Fprintf(stdout, "checkcert %s\n", ResolveVersion(ldflagsVersion))
+		if _, err := fmt.Fprintf(stdout, "checkcert %s\n", ResolveVersion(ldflagsVersion)); err != nil {
+			_, _ = fmt.Fprintln(stderr, "Error writing version:", err)
+			return ExitError
+		}
 		return ExitOK
 	}
 
@@ -258,7 +286,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, ldflagsVe
 	if cfg.CAFile != "" {
 		pool, err := checkcert.LoadRootCAs(cfg.CAFile, cfg.FollowSymlinks)
 		if err != nil {
-			fmt.Fprintln(stderr, "Error:", err)
+			_, _ = fmt.Fprintln(stderr, "Error:", err)
 			return ExitError
 		}
 		opts.RootCAs = pool
@@ -270,7 +298,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, ldflagsVe
 		if cfg.TargetsFile != "" {
 			fileTargets, err := checkcert.ReadTargetsFile(cfg.TargetsFile, cfg.MaxFileSize, cfg.FollowSymlinks)
 			if err != nil {
-				fmt.Fprintln(stderr, "Error:", err)
+				_, _ = fmt.Fprintln(stderr, "Error:", err)
 				return ExitError
 			}
 			targets = append(targets, fileTargets...)
@@ -309,18 +337,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, ldflagsVe
 			ShowHeader: cfg.ShowHeader,
 			Sort:       sortBy,
 		}); writeErr != nil {
-			fmt.Fprintln(stderr, "Error writing report:", writeErr)
+			_, _ = fmt.Fprintln(stderr, "Error writing report:", writeErr)
 			return ExitError
 		}
 	}
 
 	if runErr != nil {
-		fmt.Fprintln(stderr, "Error:", runErr)
+		_, _ = fmt.Fprintln(stderr, "Error:", runErr)
 	}
 
 	return ResolveExitCode(reports, runErr != nil, cfg.Strict, cfg.IgnoreEmpty)
 }
 
+// runStreamingNDJSON writes NDJSON records incrementally with O(1) memory while tracking Summary counts.
 func runStreamingNDJSON(
 	ctx context.Context,
 	cfg Config,
@@ -330,7 +359,7 @@ func runStreamingNDJSON(
 ) int {
 	emitLine, err := checkcert.NewNDJSONStreamWriter(stdout)
 	if err != nil {
-		fmt.Fprintln(stderr, "Error:", err)
+		_, _ = fmt.Fprintln(stderr, "Error:", err)
 		return ExitError
 	}
 
@@ -356,11 +385,11 @@ func runStreamingNDJSON(
 		return ExitCancelled
 	}
 	if writeErr != nil {
-		fmt.Fprintln(stderr, "Error writing report:", writeErr)
+		_, _ = fmt.Fprintln(stderr, "Error writing report:", writeErr)
 		return ExitError
 	}
 	if runErr != nil {
-		fmt.Fprintln(stderr, "Error:", runErr)
+		_, _ = fmt.Fprintln(stderr, "Error:", runErr)
 	}
 	return ResolveSummaryExitCode(sum, runErr != nil, cfg.Strict, cfg.IgnoreEmpty)
 }

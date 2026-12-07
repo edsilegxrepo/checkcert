@@ -1,5 +1,16 @@
 // Package checkcert provides high-volume, concurrency-safe X.509 certificate
-// expiration and validity auditing for local files, directory trees, and certificate bundles.
+// expiration and validity auditing for local files, directory trees, certificate bundles,
+// and lightweight remote TLS endpoints.
+//
+// OBJECTIVES:
+// Provide a zero-dependency, library-first auditing core optimized for high throughput,
+// bounded memory, safe filesystem confinement, and deterministic alerting status outputs.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - types.go: Core data models (Status, Format, SortBy, Report, Options, Summary).
+//   - cert.go: Multi-block PEM/DER parsing, atomic UTC expiration math, local file/dir runners.
+//   - remote.go: Concurrent remote TLS peer-certificate retrieval and post-handshake verification.
+//   - format.go: Sanitized sorting and serialization (table, json, ndjson, csv).
 package checkcert
 
 import (
@@ -8,6 +19,8 @@ import (
 
 	"github.com/edsilegxrepo/checkcert/internal/safefs"
 )
+
+// --- 1. Thresholds, Defaults & Enumerations ---
 
 // MaxExpiringDays caps the renewal threshold to prevent int64 time.Duration overflow.
 const MaxExpiringDays = 36500
@@ -42,21 +55,31 @@ const (
 type Format string
 
 const (
-	FormatTable  Format = "table"
-	FormatJSON   Format = "json"
+	// FormatTable renders a human-readable, tab-aligned ASCII table.
+	FormatTable Format = "table"
+	// FormatJSON renders a pretty-printed JSON array ([] when empty).
+	FormatJSON Format = "json"
+	// FormatNDJSON renders newline-delimited JSON records suitable for O(1) streaming.
 	FormatNDJSON Format = "ndjson"
-	FormatCSV    Format = "csv"
+	// FormatCSV renders RFC 4180 CSV with spreadsheet formula neutralization.
+	FormatCSV Format = "csv"
 )
 
 // SortBy defines deterministic report ordering strategies.
 type SortBy string
 
 const (
-	SortNone   SortBy = ""
-	SortName   SortBy = "name"
-	SortDays   SortBy = "days"
+	// SortNone preserves arrival order (used for unbuffered NDJSON streaming).
+	SortNone SortBy = ""
+	// SortName orders reports lexicographically by Target and BundleIndex.
+	SortName SortBy = "name"
+	// SortDays orders dated reports ascending by DaysToExpire, placing undated rows last.
+	SortDays SortBy = "days"
+	// SortStatus orders reports by severity rank (Expired -> Valid), then by DaysToExpire.
 	SortStatus SortBy = "status"
 )
+
+// --- 2. Core Data Models & Options ---
 
 // Report contains the evaluation result for a single certificate or failed target.
 type Report struct {
@@ -115,6 +138,8 @@ type FormatOptions struct {
 	ShowHeader bool
 	Sort       SortBy
 }
+
+// --- 3. Aggregation & Summary Helpers ---
 
 // Summary aggregates report counts by status.
 type Summary struct {

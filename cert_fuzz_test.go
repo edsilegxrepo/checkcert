@@ -1,3 +1,15 @@
+// cert_fuzz_test.go provides native Go fuzz testing for PEM and certificate parsing.
+//
+// OBJECTIVES:
+// Ensure untrusted, truncated, or malformed PEM byte sequences never trigger panics or crashes
+// inside ParseCertificates.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - FuzzParsePEMCertificates: Seeds valid/corrupt/empty/key-only PEMs and mutates byte payloads.
+//
+// TEST STRATEGY:
+// Property-based fuzzing asserting panic-free execution and non-nil certificate invariance when
+// ParseCertificates succeeds.
 package checkcert
 
 import (
@@ -12,6 +24,10 @@ import (
 	"time"
 )
 
+// --- 1. PEM Parser Fuzz Target ---
+
+// FuzzParsePEMCertificates exercises ParseCertificates against mutated PEM payloads and verifies
+// any returned certificates are non-nil.
 func FuzzParsePEMCertificates(f *testing.F) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	if key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err == nil {

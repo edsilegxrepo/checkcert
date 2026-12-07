@@ -1,4 +1,12 @@
 // Package report provides output sanitization and formatted report rendering.
+//
+// OBJECTIVES:
+// Prevent terminal escape, column, BiDi, and CSV formula injection from untrusted certificate
+// fields while rendering aligned table and RFC 4180 CSV outputs.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - SanitizeDisplay / SanitizeCSVField: Strip ANSI/C0/C1/BiDi controls and escape formula prefixes.
+//   - WriteTable / WriteCSV: Render sanitized Row slices to an injected io.Writer.
 package report
 
 import (
@@ -8,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
-	"unicode"
+	"unicode/utf8"
 )
+
+// --- 1. Report Row Model & Input Sanitization ---
 
 // Row represents a pre-formatted, format-agnostic report row for rendering.
 type Row struct {
@@ -35,7 +45,9 @@ func SanitizeDisplay(s string) string {
 	var b strings.Builder
 	b.Grow(len(stripped))
 
-	for _, r := range stripped {
+	for i := 0; i < len(stripped); {
+		r, size := utf8.DecodeRuneInString(stripped[i:])
+		i += size
 		switch {
 		case r == '\t' || r == '\r' || r == '\n':
 			b.WriteByte(' ')
@@ -45,8 +57,8 @@ func SanitizeDisplay(s string) string {
 			continue
 		case isBiDiControl(r):
 			continue
-		// Drop replacement runes produced by invalid UTF-8 sequences while keeping literal U+FFFD.
-		case r == unicode.ReplacementChar && !strings.ContainsRune(stripped, unicode.ReplacementChar):
+		// Drop invalid UTF-8 bytes (decoded as 1-byte RuneError) while keeping literal 3-byte U+FFFD.
+		case r == utf8.RuneError && size == 1:
 			continue
 		default:
 			b.WriteRune(r)
@@ -72,6 +84,7 @@ func SanitizeCSVField(s string) string {
 	return clean
 }
 
+// isBiDiControl reports whether r is a Unicode bidirectional override/isolate rune.
 func isBiDiControl(r rune) bool {
 	return (r >= 0x202A && r <= 0x202E) ||
 		(r >= 0x2066 && r <= 0x2069) ||
@@ -133,6 +146,8 @@ func stripANSI(s string) string {
 }
 
 // WriteTable writes sanitized rows as an aligned tab-separated table to w.
+//
+// --- 2. Table & CSV Renderers ---
 func WriteTable(w io.Writer, rows []Row, showHeader bool) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
 

@@ -1,5 +1,18 @@
 //go:build unix
 
+// main_unix_test.go verifies Unix signal handling (SIGINT -> exit 130) on the compiled binary.
+//
+// OBJECTIVES:
+// Confirm main.go's signal.NotifyContext gracefully interrupts an in-flight TLS dial and exits
+// with POSIX standard code 130 (128 + SIGINT).
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - TestCLISubprocessSIGINTExit130: Spawns checkcert against an unresponsive TCP listener, sends
+//     os.Interrupt, and asserts exit code 130.
+//
+// TEST STRATEGY:
+// Uses a localhost TCP listener that holds connections open without a ServerHello so the interrupt
+// deterministically catches the subprocess mid-flight without timing flakiness.
 package main
 
 import (
@@ -11,12 +24,15 @@ import (
 	"time"
 )
 
+// --- 1. Signal Cancellation Test ---
+
+// TestCLISubprocessSIGINTExit130 verifies sending SIGINT to a running checkcert process yields 130.
 func TestCLISubprocessSIGINTExit130(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	accepted := make(chan struct{})
 	stopServer := make(chan struct{})

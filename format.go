@@ -1,3 +1,14 @@
+// format.go implements sanitized report sorting and serialization across table, CSV,
+// JSON, and streaming NDJSON formats.
+//
+// OBJECTIVES:
+// Guarantee deterministic output ordering for buffered formats, O(1) memory streaming for
+// NDJSON scans, and terminal/CSV injection protection across all untrusted fields.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - WriteReport: Clones/sorts reports and dispatches to report.WriteTable, WriteCSV, or JSON encoders.
+//   - NewNDJSONStreamWriter: Emits sanitized single-line JSON records directly to an io.Writer.
+//   - SortReports: Sorts reports deterministically by name, remaining days, or status severity.
 package checkcert
 
 import (
@@ -9,6 +20,8 @@ import (
 
 	"github.com/edsilegxrepo/checkcert/internal/report"
 )
+
+// --- 1. Report Writers & Sanitizers ---
 
 // WriteReport serializes reports to w using the requested FormatOptions.
 // For table, json, and csv formats, reports default to SortName when Sort is SortNone.
@@ -68,6 +81,7 @@ func NewNDJSONStreamWriter(w io.Writer) (func(Report) error, error) {
 	}, nil
 }
 
+// sanitizeReport strips ANSI, C0/C1, and BiDi sequences from untrusted fields for JSON/NDJSON output.
 func sanitizeReport(r Report) Report {
 	r.Target = report.SanitizeDisplay(r.Target)
 	r.CommonName = report.SanitizeDisplay(r.CommonName)
@@ -83,6 +97,7 @@ func sanitizeReport(r Report) Report {
 	return r
 }
 
+// sanitizeReports returns a sanitized copy of reports, guaranteeing a non-nil slice for JSON [].
 func sanitizeReports(reports []Report) []Report {
 	if len(reports) == 0 {
 		return []Report{}
@@ -93,6 +108,8 @@ func sanitizeReports(reports []Report) []Report {
 	}
 	return out
 }
+
+// --- 2. Deterministic Sorting & Row Projection ---
 
 // SortReports sorts reports in place according to sortBy.
 func SortReports(reports []Report, sortBy SortBy) error {

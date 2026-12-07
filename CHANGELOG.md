@@ -6,9 +6,16 @@ Versions and dates are reconstructed from Git tags (`v0.2.1`), `version.txt` / `
 
 ---
 
-## [v0.2.4] - 2026-11-01
+## [v0.2.5] - 2026-11-01
 
-### 2026-11-01 — Phase 3 (P2) Main Achievements
+- **Metadata & Documentation Alignment**: Updated `build.json` (`"entrypoint": "./cmd/checkcert"`, accurate scope description without `"cipher suites"`) and rewrote `README.md` with the `checkcert` vs. `tlstester` scope boundary, all 19 CLI flags, local/remote/NDJSON examples, PEM/DER/symlink/sanitization details, Go library usage snippet, and the granular exit-code table.
+- **91.8% Statement Coverage & Defect Fixes**: Expanded edge-case and error-path unit tests (`87.6%`–`95.3%` per package; `91.8%` across `. ./internal/...`), uncovering and fixing two defects—dropping invalid 1-byte UTF-8 sequences in `report.SanitizeDisplay` via `utf8.DecodeRuneInString` and rejecting empty/whitespace `dir` before `filepath.Clean` in `safefs.WalkDir`.
+- **Containerized Live E2E & Stress Suites (`test/`)**: Integrated `devops/diags/e2e` (`test/compose.yaml`, `test/e2e_project.sh`, `test/run_tests.sh`, `test/helpers.go`, `test/fixtures/genpki`, `test/live_e2e_test.go`, `test/stress_test.go`) serving 4 real `nginx:alpine` (`alpine:3.25` init) TLS endpoints (valid intermediate chain, expiring, expired, untrusted) and real PKI files (`-tags=integration`, `-tags=stress`) with automatic container/volume teardown and [TESTING.md](TESTING.md).
+- **Linter, `gosec` & Vulnerability Hygiene**: Resolved all `errcheck` items, `gosec` findings (`os.OpenRoot` confinement in `safefs.ReadRegularFile`, `0o750`/`0o600` modes in `genpki`), `govulncheck` (`No vulnerabilities found`), and `golangci-lint` (`0 issues` across default, `integration`, and `stress` tags) alongside Windows and WSL Linux `-race` suites.
+
+---
+
+## [v0.2.4] - 2026-11-01
 
 - **CLI Subprocess Integration Suite**: Added compiled-binary integration tests (`cmd/checkcert/main_test.go`, `main_unix_test.go`) exercising all exit codes (`0`, `1`, `2`, `3`, `4`, `5`, `130` via real `SIGINT` on Unix and cancelled context cross-platform), `-h`/`-version`, `-ignore-empty`, `-strict`, and remote mock TLS checks.
 - **Linux / Unix Hardening Verification**: Added `safefs_unix_test.go` (`syscall.Mkfifo` non-blocking FIFO guard and `chmod 0000` `fs.SkipDir` continuation) plus `WalkDir` cancellation tests, verified on both Windows and Linux (WSL `AlmaLinuxOS-9`, zero skips under `-race`).
@@ -18,8 +25,6 @@ Versions and dates are reconstructed from Git tags (`v0.2.1`), `version.txt` / `
 
 ## [v0.2.3] - 2026-11-01
 
-### 2026-11-01 — Phase 2 (P1) Main Achievements
-
 - **Bounded Worker Pool & Streaming Pipeline**: Replaced sequential walk reads with a bounded `runtime.GOMAXPROCS(0)`-sized worker pool (`DefaultWorkers`, `-workers` flag) in `safefs.WalkDir` and single-collector serialization in `StreamDir` / `StreamTargets`.
 - **Lightweight Remote TLS Peer Inspection**: Added `-target` (repeatable, default `:443`, IPv4/IPv6-safe) and `-targets` file ingestion (`internal/remote`, `remote.go`) using bounded `DialContext` + `HandshakeContext` (`MinVersion: tls.VersionTLS12`), capturing expired/untrusted peer chains and verifying trust post-handshake (`-ca-file`, `-sni`, `-insecure`, `StatusUntrusted`).
 - **Deterministic Sorting & Structured Formats**: Added `SortReports` (`-sort name|days|status`), `FormatJSON` (`[]` on empty), `FormatCSV` (with formula-injection escaping), and `FormatNDJSON` with O(1)-memory streaming (`NewNDJSONStreamWriter`, `Summary.Add`) when `-sort` is unset.
@@ -28,8 +33,6 @@ Versions and dates are reconstructed from Git tags (`v0.2.1`), `version.txt` / `
 ---
 
 ## [v0.2.2] - 2026-11-01
-
-### 2026-11-01 — Phase 1 (P0) Main Achievements
 
 - **Dual-Use Public Library + Thin CLI**: Refactored the flat `package main` monolith into a reusable Go 1.27+ library (`github.com/edsilegxrepo/checkcert`) with a thin `cmd/checkcert` CLI binary and isolated `internal/safefs`, `internal/report`, and `internal/cli` packages.
 - **Filesystem & Memory Hardening**: Confined directory scans with `os.OpenRoot` + `fs.WalkDir`, added non-blocking regular-file guards (`O_NONBLOCK` on Unix, symlink controls, `-follow-symlinks` deduplication), bounded `10 MiB` reads (`io.LimitReader(f, maxBytes+1)`), and buffer clearing (`clear`).

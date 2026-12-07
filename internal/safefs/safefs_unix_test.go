@@ -1,5 +1,18 @@
 //go:build unix
 
+// safefs_unix_test.go tests Unix-specific FIFO non-blocking guards and chmod 0000 traversal behavior.
+//
+// OBJECTIVES:
+// Verify O_NONBLOCK prevents FIFOs (named pipes) from blocking open(2) during ReadRegularFile and
+// WalkDir, and ensure unreadable subdirectories emit per-entry errors without aborting sibling dirs.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - TestFIFONonBlockingGuard: Creates a POSIX FIFO via syscall.Mkfifo and bounds test duration.
+//   - TestWalkDirUnreadableSubdirContinues: Drops 0000 permissions on one subdir and scans siblings.
+//
+// TEST STRATEGY:
+// Uses POSIX-only primitives guarded by //go:build unix and restores directory permissions in
+// t.Cleanup so TempDir removal succeeds cleanly.
 package safefs
 
 import (
@@ -14,6 +27,9 @@ import (
 	"time"
 )
 
+// --- 1. POSIX FIFO & Permission Guard Tests ---
+
+// TestFIFONonBlockingGuard verifies FIFOs are rejected without blocking under a strict timeout.
 func TestFIFONonBlockingGuard(t *testing.T) {
 	dir := t.TempDir()
 	fifoPath := filepath.Join(dir, "pipe.pem")
@@ -62,6 +78,7 @@ func TestFIFONonBlockingGuard(t *testing.T) {
 	}
 }
 
+// TestWalkDirUnreadableSubdirContinues verifies unreadable dirs report errors without halting walks.
 func TestWalkDirUnreadableSubdirContinues(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("chmod 0000 does not restrict root")

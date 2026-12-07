@@ -1,3 +1,17 @@
+// main_test.go executes compiled-binary subprocess tests against the real checkcert executable.
+//
+// OBJECTIVES:
+// Verify end-to-end process exit codes (0, 1, 2, 3, 4, 5), flag handling, strict precedence,
+// and remote target exit mapping via real OS subprocess execution.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - TestMain: Compiles the current package binary into a temporary directory once per test run.
+//   - runCLI / writeCertPEM: Invokes the built binary with isolated fixtures and captures stdio/exit code.
+//   - TestCLISubprocessExitCodes: Exercises all exit code transitions and precedence rules.
+//
+// TEST STRATEGY:
+// Compiles an authentic binary once via TestMain (cleaned on exit) to verify real OS exit codes
+// and stdio streams rather than relying solely on in-process library calls.
 package main
 
 import (
@@ -23,8 +37,11 @@ import (
 	"github.com/edsilegxrepo/checkcert"
 )
 
+// --- 1. Subprocess Build & Execution Harness ---
+
 var testBinaryPath string
 
+// TestMain compiles the checkcert binary into an ephemeral temp directory before running tests.
 func TestMain(m *testing.M) {
 	tmpDir, err := os.MkdirTemp("", "checkcert-bin-*")
 	if err != nil {
@@ -47,6 +64,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// runCLI executes testBinaryPath with args and returns its exit code, stdout, and stderr.
 func runCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	cmd := exec.Command(testBinaryPath, args...)
@@ -65,6 +83,7 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	return -1, "", ""
 }
 
+// writeCertPEM writes an ephemeral self-signed ECDSA certificate PEM to path for CLI tests.
 func writeCertPEM(t *testing.T, path, cn string, notBefore, notAfter time.Time) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -87,6 +106,10 @@ func writeCertPEM(t *testing.T, path, cn string, notBefore, notAfter time.Time) 
 	}
 }
 
+// --- 2. Subprocess Exit-Code Verification ---
+
+// TestCLISubprocessExitCodes verifies exit codes 0-5 across version/help, usage validation errors,
+// expiring/expired/invalid certs, default vs -strict precedence, empty dirs, and remote targets.
 func TestCLISubprocessExitCodes(t *testing.T) {
 	now := time.Now().UTC()
 	dir := t.TempDir()

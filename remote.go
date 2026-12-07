@@ -1,3 +1,14 @@
+// remote.go orchestrates concurrent lightweight TLS peer-certificate inspection and
+// trust-anchor loading for remote endpoints without overlapping tlstester's protocol sweeps.
+//
+// OBJECTIVES:
+// Provide high-volume remote endpoint expiration and basic chain verification while still
+// capturing validity metadata for expired, self-signed, or hostname-mismatched certificates.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - LoadRootCAs / ReadTargetsFile: Safely read CA bundles and target lists via internal/safefs.
+//   - StreamTargets / CheckTargets: Bounded worker pool -> FetchPeerCertificates -> EvaluateCertificates
+//     -> optional post-handshake VerifyLeafChain -> single collector goroutine.
 package checkcert
 
 import (
@@ -13,6 +24,8 @@ import (
 	"github.com/edsilegxrepo/checkcert/internal/remote"
 	"github.com/edsilegxrepo/checkcert/internal/safefs"
 )
+
+// --- 1. Trust Anchor & Target List Loaders ---
 
 // LoadRootCAs loads PEM/DER trust anchor certificates from caFile into a CertPool.
 func LoadRootCAs(caFile string, followSymlinks bool) (*x509.CertPool, error) {
@@ -55,6 +68,8 @@ func ReadTargetsFile(path string, maxBytes int64, followSymlinks bool) ([]string
 
 // StreamTargets inspects remote TLS endpoints concurrently using a bounded worker pool and invokes
 // emit sequentially from a collector goroutine for each certificate report.
+//
+// --- 2. Concurrent Remote Inspection Pipeline ---
 func StreamTargets(ctx context.Context, targets []string, opts Options, emit func(Report)) error {
 	if emit == nil {
 		return errors.New("emit callback cannot be nil")
@@ -140,6 +155,8 @@ func CheckTargets(ctx context.Context, targets []string, opts Options) ([]Report
 	return reports, err
 }
 
+// inspectRemoteTarget dials a single normalized host:port, evaluates all presented certificates,
+// and optionally checks leaf chain trust while preserving expiration dates on untrusted certs.
 func inspectRemoteTarget(ctx context.Context, raw string, timeout time.Duration, now time.Time, opts Options) []Report {
 	addr, host, err := remote.ParseTarget(raw)
 	if err != nil {

@@ -1,3 +1,11 @@
+// Command checkcert provides the CLI binary entrypoint for X.509 certificate auditing.
+//
+// OBJECTIVES:
+// Wire OS signal cancellation (SIGINT/SIGTERM), forward CLI arguments and stdio streams to
+// internal/cli.Run, and terminate with granular diagnostic exit codes.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - main: signal.NotifyContext -> cli.Run -> os.Exit(code).
 package main
 
 import (

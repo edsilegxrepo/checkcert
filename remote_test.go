@@ -1,3 +1,18 @@
+// remote_test.go verifies concurrent remote TLS target checking, trust evaluation,
+// and streaming cancellation using loopback HTTPS test servers.
+//
+// OBJECTIVES:
+// Validate CheckTargets and StreamTargets against live loopback TLS listeners for valid,
+// expired, untrusted, malformed, and cancelled target scenarios without external network dependencies.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - newTLSServerWithDates: Starts an httptest.Server backed by an ephemeral ECDSA cert with fixed dates.
+//   - TestCheckTargetsExpiredUntrustedAndValid: Verifies RootCAs vs InsecureSkipVerify vs target errors.
+//   - TestStreamTargetsCancellation: Ensures mid-stream context cancellation stops gracefully.
+//
+// TEST STRATEGY:
+// Positive (trusted via test RootCA or InsecureSkipVerify) and negative (expired, untrusted
+// self-signed, invalid target syntax, cancelled context) testing over loopback TLS.
 package checkcert
 
 import (
@@ -20,6 +35,10 @@ import (
 	"time"
 )
 
+// --- 1. Ephemeral TLS Listener Fixture ---
+
+// newTLSServerWithDates launches an unstarted-then-started loopback TLS server holding a self-signed
+// ECDSA certificate with the requested validity window and returns the server plus its PEM bytes.
 func newTLSServerWithDates(t *testing.T, cn string, notBefore, notAfter time.Time) (*httptest.Server, []byte) {
 	t.Helper()
 
@@ -28,15 +47,15 @@ func newTLSServerWithDates(t *testing.T, cn string, notBefore, notAfter time.Tim
 		t.Fatal(err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(42),
-		Subject:      pkix.Name{CommonName: cn},
-		NotBefore:    notBefore,
-		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		DNSNames:     []string{"localhost"},
-		IsCA:         true,
+		SerialNumber:          big.NewInt(42),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -58,6 +77,10 @@ func newTLSServerWithDates(t *testing.T, cn string, notBefore, notAfter time.Tim
 	return srv, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
+// --- 2. Remote Target Evaluation & Cancellation Tests ---
+
+// TestCheckTargetsExpiredUntrustedAndValid checks remote target lists containing valid, expired,
+// and invalid endpoints with custom RootCAs, empty trust stores, and InsecureSkipVerify.
 func TestCheckTargetsExpiredUntrustedAndValid(t *testing.T) {
 	now := time.Now().UTC()
 	validSrv, validPEM := newTLSServerWithDates(t, "valid.local", now.Add(-24*time.Hour), now.Add(90*24*time.Hour))
@@ -138,6 +161,7 @@ func TestCheckTargetsExpiredUntrustedAndValid(t *testing.T) {
 	}
 }
 
+// TestStreamTargetsCancellation verifies StreamTargets aborts promptly on pre-cancelled contexts.
 func TestStreamTargetsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

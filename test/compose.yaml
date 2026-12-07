@@ -1,0 +1,34 @@
+name: ${E2E_PROJECT:-checkcert-e2e}
+
+services:
+  init:
+    image: alpine:3.25
+    profiles: ["setup"]
+    labels:
+      "${E2E_LABEL:-checkcert.e2e=true}": "true"
+    volumes:
+      - e2e-data:/e2e
+
+  tls:
+    image: nginx:alpine
+    labels:
+      "${E2E_LABEL:-checkcert.e2e=true}": "true"
+    ports:
+      - "${E2E_PUBLISH_BIND:-127.0.0.1}::8080"
+      - "${E2E_PUBLISH_BIND:-127.0.0.1}::8443"
+      - "${E2E_PUBLISH_BIND:-127.0.0.1}::8444"
+      - "${E2E_PUBLISH_BIND:-127.0.0.1}::8445"
+      - "${E2E_PUBLISH_BIND:-127.0.0.1}::8446"
+    volumes:
+      - e2e-data:/e2e:ro
+    command: ["nginx", "-c", "/e2e/nginx/nginx.conf", "-g", "daemon off;"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+volumes:
+  e2e-data:
+    labels:
+      "${E2E_LABEL:-checkcert.e2e=true}": "true"

@@ -1,3 +1,17 @@
+// cli_test.go verifies CLI flag validation, exit-code precedence rules, and end-to-end Run flows.
+//
+// OBJECTIVES:
+// Test option parsing, mutual-exclusion rules, precedence resolution (default vs -strict),
+// version fallback, streaming NDJSON, remote target flags, and writer error propagation.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - writeTestCertFile: Writes ephemeral ECDSA PEM certificates into t.TempDir().
+//   - TestParseArgsValidationAndHelp / TestResolveExitCodePrecedence: Pure unit checks.
+//   - TestRunEndToEnd: Drives Run() across local files/dirs, remote TLS servers, and failingWriter.
+//
+// TEST STRATEGY:
+// Exercises deterministic table-driven precedence matrices alongside live loopback TLS and
+// pre-cancelled contexts so CLI orchestration hits every branch without external hosts.
 package cli
 
 import (
@@ -9,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +36,9 @@ import (
 	"github.com/edsilegxrepo/checkcert"
 )
 
+// --- 1. Test Certificate Fixture & Validation Unit Tests ---
+
+// writeTestCertFile creates a self-signed ECDSA certificate PEM file on disk with notBefore/notAfter.
 func writeTestCertFile(t *testing.T, path string, notBefore, notAfter time.Time) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -43,6 +61,8 @@ func writeTestCertFile(t *testing.T, path string, notBefore, notAfter time.Time)
 	}
 }
 
+// TestParseArgsValidationAndHelp verifies -h handling and rejects missing targets, conflicting
+// flags, invalid bounds (-days, -workers, -timeout), and unsupported -format/-sort values.
 func TestParseArgsValidationAndHelp(t *testing.T) {
 	var stderr bytes.Buffer
 
@@ -83,6 +103,7 @@ func TestParseArgsValidationAndHelp(t *testing.T) {
 	}
 }
 
+// TestResolveExitCodePrecedence verifies exit-code priority in both default and -strict modes.
 func TestResolveExitCodePrecedence(t *testing.T) {
 	valid := checkcert.Report{Status: checkcert.StatusValid}
 	expiring := checkcert.Report{Status: checkcert.StatusExpiring}
@@ -116,6 +137,10 @@ func TestResolveExitCodePrecedence(t *testing.T) {
 	}
 }
 
+// --- 2. End-to-End Run Orchestration Tests ---
+
+// TestRunEndToEnd verifies CLI Run execution across local files/dirs, empty JSON arrays, streaming
+// NDJSON, loopback HTTPS (-ca-file/-insecure/untrusted), SIGINT cancellation, and stdio errors.
 func TestRunEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()
@@ -212,4 +237,44 @@ func TestRunEndToEnd(t *testing.T) {
 	if code != ExitCancelled {
 		t.Fatalf("cancelled ctx: code=%d, want %d", code, ExitCancelled)
 	}
+
+	// ResolveVersion fallback and stringSliceFlag validation.
+	if got := ResolveVersion(""); got == "" {
+		t.Fatal("expected non-empty fallback version")
+	}
+	var sf stringSliceFlag
+	if err := sf.Set("   "); err == nil {
+		t.Fatal("expected error for empty target flag")
+	}
+
+	// -targets file, missing -ca-file, missing -targets file, and failing stdout writer.
+	targetsPath := filepath.Join(t.TempDir(), "targets.txt")
+	if err := os.WriteFile(targetsPath, []byte(addr+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"-targets", targetsPath, "-ca-file", caFile, "-format", "ndjson", "-sort", "days"}, &stdout, &stderr, ""); code != ExitOK {
+		t.Fatalf("-targets sorted ndjson: code=%d stderr=%q", code, stderr.String())
+	}
+	if code := Run(context.Background(), []string{"-target", addr, "-ca-file", filepath.Join(t.TempDir(), "missing.pem")}, &stdout, &stderr, ""); code != ExitError {
+		t.Fatalf("missing ca-file: code=%d, want %d", code, ExitError)
+	}
+	if code := Run(context.Background(), []string{"-targets", filepath.Join(t.TempDir(), "missing.txt")}, &stdout, &stderr, ""); code != ExitError {
+		t.Fatalf("missing targets file: code=%d, want %d", code, ExitError)
+	}
+	if code := Run(context.Background(), []string{"-version"}, failingWriter{}, &stderr, "1.0.0"); code != ExitError {
+		t.Fatalf("failing stdout on -version: code=%d, want %d", code, ExitError)
+	}
+	if code := Run(context.Background(), []string{"-file", validFile}, failingWriter{}, &stderr, ""); code != ExitError {
+		t.Fatalf("failing stdout buffered: code=%d, want %d", code, ExitError)
+	}
+	if code := Run(context.Background(), []string{"-dir", dir, "-format", "ndjson"}, failingWriter{}, &stderr, ""); code != ExitError {
+		t.Fatalf("failing stdout streaming ndjson: code=%d, want %d", code, ExitError)
+	}
 }
+
+// failingWriter is an io.Writer stub used to verify stdout write-error reporting in Run.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write error") }

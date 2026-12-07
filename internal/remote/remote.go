@@ -1,5 +1,14 @@
 // Package remote provides lightweight, bounded-timeout TLS peer certificate retrieval
 // and post-handshake X.509 chain verification without protocol/cipher sweep duplication.
+//
+// OBJECTIVES:
+// Capture remote peer certificate chains even when expired, self-signed, or mismatched,
+// while respecting context deadlines and delegating deep protocol sweeps to tlstester.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - ParseTarget / ParseTargetsList: Normalize IPv4/IPv6/hostname inputs (default :443).
+//   - FetchPeerCertificates: DialContext + tls.Client + HandshakeContext (MinVersion TLS 1.2).
+//   - VerifyLeafChain: Post-handshake x509.VerifyOptions validation against Roots + intermediates.
 package remote
 
 import (
@@ -17,6 +26,8 @@ import (
 )
 
 const defaultHTTPSPort = "443"
+
+// --- 1. Target Parsing ---
 
 // ParseTarget validates and normalizes a remote host[:port] target into a dial address and host.
 // Bare hostnames and bare IPv4/IPv6 addresses default to port 443.
@@ -63,6 +74,8 @@ func ParseTarget(raw string) (addr, host string, err error) {
 
 // FetchPeerCertificates performs a single TLS handshake with timeout to capture the peer's
 // presented certificate chain (including expired or self-signed certificates).
+//
+// --- 2. TLS Handshake & Chain Verification ---
 func FetchPeerCertificates(
 	ctx context.Context,
 	addr string,
@@ -97,7 +110,7 @@ func FetchPeerCertificates(
 	}
 
 	tlsConn := tls.Client(rawConn, tlsCfg)
-	defer tlsConn.Close()
+	defer func() { _ = tlsConn.Close() }()
 
 	if err := tlsConn.HandshakeContext(dialCtx); err != nil {
 		return nil, err
@@ -134,6 +147,8 @@ func VerifyLeafChain(certs []*x509.Certificate, verifyHost string, rootCAs *x509
 }
 
 // ParseTargetsList extracts non-empty, non-comment target entries from a line-delimited list.
+//
+// --- 3. Target List Ingestion ---
 func ParseTargetsList(data []byte) ([]string, error) {
 	var targets []string
 	scanner := bufio.NewScanner(bytes.NewReader(data))

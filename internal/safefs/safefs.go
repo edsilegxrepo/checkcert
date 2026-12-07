@@ -1,5 +1,14 @@
 // Package safefs provides traversal-confined, non-blocking, size-bounded file access
 // for scanning X.509 certificate files safely across Windows and Unix/Linux platforms.
+//
+// OBJECTIVES:
+// Prevent directory traversal, symlink escapes, FIFO/device open(2) deadlocks, and unbounded
+// OOM reads while maximizing directory-scan throughput with a bounded GOMAXPROCS worker pool.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - NormalizeExt / HasMatchingExt: Case-insensitive, boundary-safe extension filtering.
+//   - ReadFileLimited / ReadRegularFile: Regular-file checks + LimitReader(maxBytes+1) + pooled buffers.
+//   - WalkDir: os.OpenRoot + fs.WalkDir producer -> bounded worker pool -> readWalkJob.
 package safefs
 
 import (
@@ -14,6 +23,8 @@ import (
 	"strings"
 	"sync"
 )
+
+// --- 1. Worker Sizing, Pool & Extension Helpers ---
 
 // DefaultWorkers returns a bounded I/O+CPU worker count derived from container-aware GOMAXPROCS.
 func DefaultWorkers() int {
@@ -75,6 +86,8 @@ func HasMatchingExt(filename, normalizedExt string) bool {
 
 // ReadFileLimited verifies that f refers to a regular file and reads at most maxBytes.
 // Oversized files are rejected with an explicit error rather than silently truncated.
+//
+// --- 2. Bounded Regular-File Readers ---
 func ReadFileLimited(f *os.File, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		return nil, fmt.Errorf("max file size must be positive, got %d", maxBytes)
@@ -125,7 +138,8 @@ func ReadFileLimited(f *os.File, maxBytes int64) ([]byte, error) {
 	return out, nil
 }
 
-// ReadRegularFile safely reads a single user-specified file without blocking on FIFOs/devices.
+// ReadRegularFile safely reads a single user-specified file without blocking on FIFOs/devices,
+// scoping the final open inside os.OpenRoot to harden against symlink/TOCTOU swaps.
 func ReadRegularFile(path string, maxBytes int64, followSymlinks bool) ([]byte, error) {
 	cleanPath := filepath.Clean(strings.TrimSpace(path))
 	if cleanPath == "" || cleanPath == "." {
@@ -136,30 +150,50 @@ func ReadRegularFile(path string, maxBytes int64, followSymlinks bool) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+
+	targetPath := cleanPath
 	if linfo.Mode()&os.ModeSymlink != 0 {
 		if !followSymlinks {
 			return nil, errors.New("refusing to follow symbolic link")
 		}
-		sinfo, statErr := os.Stat(cleanPath)
+		resolved, evalErr := filepath.EvalSymlinks(cleanPath)
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		sinfo, statErr := os.Lstat(resolved)
 		if statErr != nil {
 			return nil, statErr
 		}
 		if !sinfo.Mode().IsRegular() {
 			return nil, fmt.Errorf("not a regular file (mode %s)", sinfo.Mode().Type())
 		}
+		targetPath = resolved
 	} else if !linfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("not a regular file (mode %s)", linfo.Mode().Type())
 	}
 
-	f, err := openNonBlocking(cleanPath, followSymlinks)
+	absPath, err := filepath.Abs(targetPath)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := openRootNonBlocking(root, filepath.Base(absPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
 
 	return ReadFileLimited(f, maxBytes)
 }
 
+// walkJob represents a single regular-file or intra-root symlink candidate queued for workers.
+//
+// --- 3. Confined Concurrent Directory Traversal ---
 type walkJob struct {
 	rel         string
 	displayPath string
@@ -183,10 +217,11 @@ func WalkDir(
 		return errors.New("visit callback cannot be nil")
 	}
 
-	cleanDir := filepath.Clean(strings.TrimSpace(dir))
-	if cleanDir == "" {
+	trimmedDir := strings.TrimSpace(dir)
+	if trimmedDir == "" {
 		return errors.New("directory path cannot be empty")
 	}
+	cleanDir := filepath.Clean(trimmedDir)
 	if workers <= 0 {
 		workers = DefaultWorkers()
 	}
@@ -195,7 +230,7 @@ func WalkDir(
 	if err != nil {
 		return fmt.Errorf("open directory root: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
 	var (
 		seenMu sync.Mutex
@@ -286,6 +321,8 @@ func WalkDir(
 	return walkErr
 }
 
+// readWalkJob enforces symlink/regular-file guards inside os.Root, deduplicates file IDs
+// when followSymlinks is enabled, and returns bounded contents.
 func readWalkJob(
 	root *os.Root,
 	job walkJob,
@@ -324,7 +361,7 @@ func readWalkJob(
 	if openErr != nil {
 		return Entry{Path: job.displayPath, Ext: job.ext, Err: openErr}, true
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	if followSymlinks {
 		if id, idErr := getFileID(f); idErr == nil {

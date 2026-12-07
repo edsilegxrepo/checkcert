@@ -1,13 +1,13 @@
 {
   "name": "checkcert",
-  "version": "0.2.1",
-  "release": "1",
+  "version": "0.2.5",
+  "release": "10",
   "channel": "xg",
-  "entrypoint": ".",
+  "entrypoint": "./cmd/checkcert",
   "version_pkg": "main.version",
   "build_pkg": "",
   "summary": "X.509 TLS certificate validator and expiration monitor",
-  "description": "Utility to check certificate expiration, SAN entries, chains, and cipher suites across local files and remote endpoints.",
+  "description": "High-volume X.509 certificate expiration monitor and Go library for local PEM/DER files, bundles, and lightweight remote TLS peer inspection.",
   "maintainer": "Mis Center <support@criticalsys.net>",
   "license": "MIT",
   "url": "https://criticalsys.net",
@@ -17,7 +17,7 @@
   "install_path": "/usr/bin",
   "cgo": false,
   "history": [
-    "* Wed Oct 28 2026 Mis Center <support@criticalsys.net> - <version>-<release>",
+    "* Mon Dec 07 2026 Mis Center <support@criticalsys.net> - <version>-<release>",
     "- Packaged to new code release"
   ]
 }

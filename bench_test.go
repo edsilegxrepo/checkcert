@@ -1,3 +1,16 @@
+// bench_test.go benchmarks single-cert and bundle PEM parsing, certificate evaluation,
+// and concurrent directory scanning throughput.
+//
+// OBJECTIVES:
+// Measure allocation counts and ns/op regressions across the primary hot paths in package checkcert.
+//
+// CORE COMPONENTS & DATA FLOW:
+//   - generateBenchmarkPEM: Builds synthetic multi-cert PEM fixtures off the benchmark timer.
+//   - BenchmarkParseCertificatesSingle / Bundle10 / EvaluateCertificates / CheckDir100: Core benchmarks.
+//
+// TEST STRATEGY:
+// Uses b.ResetTimer() and b.ReportAllocs() around isolated b.TempDir() fixtures so setup overhead
+// never skews parsing or parallel safefs traversal timings.
 package checkcert
 
 import (
@@ -16,6 +29,10 @@ import (
 	"time"
 )
 
+// --- 1. Benchmark Fixture Helper ---
+
+// generateBenchmarkPEM produces a PEM payload containing count ephemeral ECDSA certificates
+// alongside their parsed x509 structs for deterministic parsing and evaluation benchmarks.
 func generateBenchmarkPEM(b *testing.B, count int) ([]byte, []*x509.Certificate) {
 	b.Helper()
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -48,6 +65,9 @@ func generateBenchmarkPEM(b *testing.B, count int) ([]byte, []*x509.Certificate)
 	return payload, certs
 }
 
+// --- 2. Core CPU & Allocation Benchmarks ---
+
+// BenchmarkParseCertificatesSingle measures single-certificate PEM parsing throughput.
 func BenchmarkParseCertificatesSingle(b *testing.B) {
 	payload, _ := generateBenchmarkPEM(b, 1)
 	for b.Loop() {
@@ -58,6 +78,7 @@ func BenchmarkParseCertificatesSingle(b *testing.B) {
 	}
 }
 
+// BenchmarkParseCertificatesBundle10 measures parsing throughput on a 10-certificate PEM bundle.
 func BenchmarkParseCertificatesBundle10(b *testing.B) {
 	payload, _ := generateBenchmarkPEM(b, 10)
 	for b.Loop() {
@@ -68,6 +89,7 @@ func BenchmarkParseCertificatesBundle10(b *testing.B) {
 	}
 }
 
+// BenchmarkEvaluateCertificates measures evaluation and SAN selection over 10 certificates.
 func BenchmarkEvaluateCertificates(b *testing.B) {
 	_, certs := generateBenchmarkPEM(b, 10)
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -80,6 +102,7 @@ func BenchmarkEvaluateCertificates(b *testing.B) {
 	}
 }
 
+// BenchmarkCheckDir100 measures parallel directory inspection over 100 PEM files.
 func BenchmarkCheckDir100(b *testing.B) {
 	payload, _ := generateBenchmarkPEM(b, 1)
 	dir := b.TempDir()

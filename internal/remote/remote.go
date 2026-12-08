@@ -101,7 +101,7 @@ func FetchPeerCertificates(
 		sni = host
 	}
 
-	tlsCfg := &tls.Config{
+	tlsCfg := &tls.Config{ // nosemgrep: problem-based-packs.insecure-transport.go-stdlib.bypass-tls-verification.bypass-tls-verification
 		ServerName: sni,
 		MinVersion: tls.VersionTLS12,
 		// Intentional: verify chain post-handshake so expired/untrusted peer certs are still
